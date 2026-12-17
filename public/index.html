@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Device, Browser &amp; IP Consistency Inspector</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --card: #0f172a;
+      --card2: #162036;
+      --border: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1200px; margin: 0 auto; padding: 20px 16px 48px; }
+    .hdr {
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 20px; margin-bottom: 16px;
+    }
+    h1 { margin: 0; font-size: 20px; color: var(--accent); }
+    .sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    input[type="text"], input[type="password"] {
+      background: #070b14; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 7px 10px; font-size: 12.5px; min-width: 175px;
+    }
+    button, .btn-link {
+      background: #1d4ed8; color: #fff; border: 0; border-radius: 8px;
+      padding: 8px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block;
+    }
+    button.sec, .btn-link.sec { background: #1e293b; color: var(--text); border: 1px solid #334155; }
+    button:hover, .btn-link:hover { filter: brightness(1.1); }
+    .banner {
+      background: #172554; border: 1px solid #1e40af; color: #bfdbfe;
+      border-radius: 10px; padding: 10px 14px; font-size: 12.5px; margin-bottom: 16px;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 15px 16px;
+    }
+    .card h2 {
+      margin: 0 0 10px; font-size: 13.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent);
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .score-box {
+      display: flex; flex-wrap: wrap; gap: 18px; align-items: center;
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 20px; margin-bottom: 16px;
+    }
+    .score-ring {
+      width: 96px; height: 96px; border-radius: 50%; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; border: 6px solid var(--ok); flex-shrink: 0;
+    }
+    .score-num { font-size: 28px; font-weight: 800; line-height: 1; }
+    .score-lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+    .subscores { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+    .stat-chip {
+      background: var(--card2); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; font-size: 12px;
+    }
+    .kv { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; border-bottom: 1px dashed #1e293b; font-size: 12.5px; }
+    .kv:last-child { border-bottom: 0; }
+    .k { color: var(--muted); }
+    .v { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; text-align: right; word-break: break-word; max-width: 65%; }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    }
+    .pill.ok { background: rgba(34,197,94,0.16); color: #4ade80; }
+    .pill.warn { background: rgba(245,158,11,0.16); color: #fbbf24; }
+    .pill.bad { background: rgba(239,68,68,0.16); color: #f87171; }
+    .finding {
+      padding: 8px 10px; border-radius: 8px; margin-bottom: 7px; font-size: 12.5px;
+      border-left: 4px solid var(--ok); background: var(--card2);
+    }
+    .finding.warn { border-left-color: var(--warn); }
+    .finding.bad { border-left-color: var(--bad); }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px dashed #1e293b; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    th { color: var(--muted); font-family: inherit; font-weight: 600; }
+    pre {
+      background: #020617; color: #cbd5e1; padding: 12px; border-radius: 10px;
+      overflow-x: auto; font-size: 11.5px; max-height: 360px; margin: 0;
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hdr">
+    <div>
+      <h1>Device, Browser &amp; IP Consistency Inspector</h1>
+      <div class="sub">Combines multi-source IP purity (ipquery.io, ipapi.is, ipwho.is, ipinfo.io, freeipapi.com, optional IPQS) + 3-context anti-spoof, CDP, WebRTC, WebGL, Audio &amp; Canvas checks</div>
+    </div>
+    <div class="actions">
+      <input id="targetIp" type="text" placeholder="Optional Target IP (leave blank = yours)" title="Check any proxy IP directly via ?ip=" />
+      <input id="ipqsKey" type="password" placeholder="Optional IPQS API Key" title="Sent only for this lookup via x-ipqs-key" />
+      <button id="btnRun">Re-Run Inspection</button>
+      <button id="btnCopy" class="sec">Copy JSON</button>
+      <button id="btnDownload" class="sec">Download JSON</button>
+    </div>
+  </div>
+
+  <div class="banner">
+    <strong>Honesty Notice:</strong> This self-hosted diagnostic tool checks genuine network, ASN, proxy, WebRTC, HTTP header, font, GPU, Audio, Canvas, and 3-context (<code>window</code> / <code>iframe</code> / <code>WebWorker</code>) signals plus optional <strong>IPQualityScore</strong> if you supply an <code>IPQS_API_KEY</code>. It <strong>cannot</strong> query private third-party ledgers such as SheerID's internal ThreatMetrix (<code>6s33lpne</code>) device-reuse database.
+  </div>
+
+  <div class="score-box">
+    <div id="scoreRing" class="score-ring">
+      <div id="scoreNum" class="score-num">--</div>
+      <div class="score-lbl">Trust</div>
+    </div>
+    <div style="flex:1; min-width:260px;">
+      <div style="font-size:16px; font-weight:700;" id="scoreVerdict">Running telemetry audit...</div>
+      <div class="sub" id="scoreSummary" style="margin-top:4px;">Querying IP providers and running cross-context browser checks...</div>
+      <div class="subscores">
+        <div class="stat-chip">Network Score: <strong id="netScore">--</strong></div>
+        <div class="stat-chip">Device/Browser Score: <strong id="devScore">--</strong></div>
+        <div class="stat-chip" id="visitorIdPill">Device ID: --</div>
+      </div>
+      <div id="extLinks" class="actions" style="margin-top:10px;"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px;">
+    <h2>Detected Mismatches &amp; Risk Findings <span id="findingCount" class="pill ok">0 issues</span></h2>
+    <div id="findingsList"></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>1. IP &amp; Network Summary <span id="ipBadge" class="pill warn">Loading</span></h2>
+      <div id="ipGrid"></div>
+    </div>
+    <div class="card">
+      <h2>2. Multi-Source IP Consensus</h2>
+      <div id="providerGrid"></div>
+    </div>
+    <div class="card">
+      <h2>3. Timezone &amp; Locale Match <span id="tzBadge" class="pill ok">OK</span></h2>
+      <div id="tzGrid"></div>
+    </div>
+    <div class="card">
+      <h2>4. OS, JS Engine &amp; Fonts <span id="osBadge" class="pill ok">OK</span></h2>
+      <div id="osGrid"></div>
+    </div>
+    <div class="card">
+      <h2>5. GPU, Canvas, Audio, WebRTC &amp; Bots <span id="hwBadge" class="pill ok">OK</span></h2>
+      <div id="hwGrid"></div>
+    </div>
+    <div class="card">
+      <h2>6. 3-Context Leak Check (Window / Iframe / Worker)</h2>
+      <table>
+        <thead><tr><th>Signal</th><th>Window</th><th>Iframe</th><th>Worker</th></tr></thead>
+        <tbody id="ctxBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Raw Telemetry Report (JSON)</h2>
+    <pre id="rawJson">{}</pre>
+  </div>
+</div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

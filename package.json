@@ -1,0 +1,11 @@
+{
+  "name": "device-ip-inspector",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Self-hosted & Vercel-ready Browser, Font, GPU, WebRTC, Timezone, and IP Consistency Inspector",
+  "scripts": {
+    "start": "node local_server.mjs",
+    "test": "node --test tests/inspector.test.mjs"
+  }
+}
