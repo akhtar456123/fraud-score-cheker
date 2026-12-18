@@ -86,7 +86,7 @@ export function detectResidentialSignals(isp, org, asnText) {
   return RES_KEYWORDS.filter((kw) => hay.includes(kw));
 }
 
-export function summarizeNetworkRisk({ providers, geo, vercelGeo, ipqs, spur, sfs, hostingHits, residentialHits, headerLeaks }) {
+export function summarizeNetworkRisk({ providers, geo, vercelGeo, ipqs, spur, monocle, sfs, hostingHits, residentialHits, headerLeaks }) {
   let score = 100;
   const flags = [];
   const deduct = (pts, flag) => {
@@ -98,16 +98,19 @@ export function summarizeNetworkRisk({ providers, geo, vercelGeo, ipqs, spur, sf
   const ipapis = providers.find((p) => p.source === "ipapi.is" && p.ok);
   const freeip = providers.find((p) => p.source === "freeipapi.com" && p.ok);
   const ipinfo = providers.find((p) => p.source === "ipinfo.io" && p.ok);
+  const mDec = monocle?.decrypted;
 
-  const anyDc = Boolean(ipquery?.is_datacenter || ipapis?.is_datacenter);
-  const anyVpn = Boolean(ipquery?.is_vpn || ipapis?.is_vpn);
-  const anyProxy = Boolean(ipquery?.is_proxy || ipapis?.is_proxy || freeip?.is_proxy);
+  const anyDc = Boolean(ipquery?.is_datacenter || ipapis?.is_datacenter || mDec?.dch);
+  const anyVpn = Boolean(ipquery?.is_vpn || ipapis?.is_vpn || mDec?.vpn);
+  const anyProxy = Boolean(ipquery?.is_proxy || ipapis?.is_proxy || freeip?.is_proxy || mDec?.proxied);
   const anyTor = Boolean(ipquery?.is_tor || ipapis?.is_tor || sfs?.torexit);
 
-  if (anyDc) deduct(30, "Datacenter IP flagged (ipquery.io / ipapi.is)");
-  if (anyVpn) deduct(25, "VPN exit flagged (ipquery.io / ipapi.is)");
-  if (anyProxy) deduct(25, "Proxy detected (ipquery.io / ipapi.is / freeipapi.com)");
+  if (anyDc) deduct(30, "Datacenter IP flagged (ipquery.io / ipapi.is / Monocle)");
+  if (anyVpn) deduct(25, "VPN exit flagged (ipquery.io / ipapi.is / Monocle)");
+  if (anyProxy) deduct(25, "Proxy detected (ipquery.io / ipapi.is / freeipapi.com / Monocle)");
   if (anyTor) deduct(40, "Tor exit detected");
+  if (mDec?.anon) deduct(15, `Spur Monocle: Anonymizing IP (${mDec.service || "anon"})`);
+  if (mDec?.rdp) deduct(20, "Spur Monocle: Remote Desktop (RDP) detected");
   if (ipapis?.is_abuser) deduct(20, "ipapi.is: Abuse History Flag");
   if (ipapis?.company_type === "hosting") deduct(15, "ipapi.is: Company type = hosting");
   if (typeof ipquery?.risk_score === "number" && ipquery.risk_score >= 50) {
@@ -174,8 +177,33 @@ export function summarizeNetworkRisk({ providers, geo, vercelGeo, ipqs, spur, sf
   };
 }
 
+async function readJsonBodySafe(req) {
+  if (req.body && typeof req.body === "object") return req.body;
+  if (typeof req.body === "string") {
+    try { return JSON.parse(req.body); } catch { return {}; }
+  }
+  if (req.method !== "POST" || typeof req.on !== "function") return {};
+  return new Promise((resolve) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (c) => {
+      total += c.length;
+      if (total <= 65_536) chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+      } catch {
+        resolve({});
+      }
+    });
+    req.on("error", () => resolve({}));
+  });
+}
+
 export async function inspectRequest(req) {
   const headers = req.headers || {};
+  const body = await readJsonBodySafe(req);
   let queryIp = req.query?.ip || "";
   if (!queryIp && req.url && String(req.url).includes("?")) {
     try {
@@ -463,6 +491,54 @@ export async function inspectRequest(req) {
     }
   }
 
+  // Optional Spur Monocle Publishable Token & Secret Key Decrypt API
+  const monocleSiteToken = String(process.env.SPUR_MONOCLE_SITE_TOKEN || "").trim();
+  const monocleSecret = String(headers["x-monocle-secret"] || process.env.SPUR_MONOCLE_SECRET_KEY || "").trim();
+  const monocleAssessment = String(body?.monocle_assessment || headers["x-monocle-assessment"] || "").trim();
+  let monocle = {
+    site_token_configured: Boolean(monocleSiteToken),
+    site_token: monocleSiteToken || "",
+    secret_configured: Boolean(monocleSecret),
+    assessment_received: Boolean(monocleAssessment),
+    decrypted: null,
+  };
+  if (monocleSecret && monocleAssessment) {
+    try {
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), 5500);
+      const rMc = await fetch("https://decrypt.mcl.spur.us/api/v1/assessment", {
+        method: "POST",
+        signal: ac.signal,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          TOKEN: monocleSecret,
+        },
+        body: monocleAssessment,
+      }).finally(() => clearTimeout(t));
+      if (rMc.ok) {
+        const d = await rMc.json();
+        monocle.decrypted = {
+          ip: d.ip || "",
+          cc: d.cc || "",
+          vpn: Boolean(d.vpn),
+          proxied: Boolean(d.proxied),
+          anon: Boolean(d.anon),
+          dch: Boolean(d.dch),
+          rdp: Boolean(d.rdp),
+          service: d.service || "",
+          complete: Boolean(d.complete),
+          ai_agentic: Boolean(d.ai_agentic),
+          ai_crawling: Boolean(d.ai_crawling),
+          ai_operator: d.ai_operator || "",
+        };
+      } else {
+        monocle.error = `HTTP ${rMc.status}`;
+      }
+    } catch (err) {
+      monocle.error = String(err?.message || err);
+    }
+  }
+
   // Detect transparent proxy headers
   const proxyLeakHeaderNames = ["via", "x-proxy-id", "proxy-connection", "x-bluecoat-via"];
   const headerLeaks = proxyLeakHeaderNames.filter((h) => Boolean(headers[h]));
@@ -481,6 +557,7 @@ export async function inspectRequest(req) {
     vercelGeo,
     ipqs,
     spur,
+    monocle,
     sfs,
     hostingHits,
     residentialHits,
@@ -499,6 +576,7 @@ export async function inspectRequest(req) {
     header_leaks: headerLeaks,
     stopforumspam: sfs,
     spur,
+    monocle,
     ipqs,
     http_headers: {
       user_agent: headers["user-agent"] || "",

@@ -25,6 +25,7 @@ test("summarizeNetworkRisk detects datacenter/VPN/proxy/country split across fee
     headerLeaks: ["via"],
     sfs: { ok: true, appears: true, frequency: 15, confidence: 80 },
     spur: { configured: true, proxies: ["MYSTERIUM_PROXY"], risks: ["TUNNEL"] },
+    monocle: { decrypted: { vpn: true, proxied: false, anon: true, dch: false, rdp: false, service: "MULLVAD" } },
   });
   assert.ok(res.ip_purity_score < 20);
   assert.equal(res.country_disagreement, true);

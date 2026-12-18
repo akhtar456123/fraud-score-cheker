@@ -257,6 +257,12 @@ export const HELP_CATALOG = {
     meaning: "Non-empty proxies/tunnels mean the IP is a known commercial VPN or P2P proxy exit.",
     improve: "Replace flagged exit nodes with dedicated residential or cellular lines.",
   },
+  "Spur Monocle SDK": {
+    title: "Spur Monocle Client Assessment (Free Tier)",
+    what: "Loads Spur Monocle's mcl.js SDK using SPUR_MONOCLE_SITE_TOKEN and decrypts the session bundle via SPUR_MONOCLE_SECRET_KEY when configured.",
+    meaning: "Detects vpn, proxied, anon, datacenter (dch), rdp, and exact proxy service names cleanly without requiring a paid Context API token.",
+    improve: "Add SPUR_MONOCLE_SITE_TOKEN (from your Spur Monocle JavaScript snippet) and optional SPUR_MONOCLE_SECRET_KEY (from Monocle Settings -> API Keys) in Vercel Environment Variables.",
+  },
   "IP Timezone": {
     title: "Exit IP Timezone",
     what: "IANA timezone string geolocated to the IP address (e.g., America/New_York).",

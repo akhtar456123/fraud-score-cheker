@@ -102,6 +102,22 @@ export function evaluateConsistency(server = {}, client = {}) {
     }
   }
 
+  const mDec = server.monocle?.decrypted;
+  if (mDec) {
+    const mFlags = [
+      mDec.vpn ? "vpn" : "",
+      mDec.proxied ? "proxied" : "",
+      mDec.anon ? "anon" : "",
+      mDec.dch ? "datacenter" : "",
+      mDec.rdp ? "rdp" : "",
+    ].filter(Boolean);
+    if (mFlags.length > 0) {
+      addNet("bad", "Spur Monocle Detection", `Spur Monocle flagged: ${mFlags.join(", ")}${mDec.service ? ` (${mDec.service})` : ""}`, `ip=${mDec.ip}, cc=${mDec.cc}, ai_agentic=${mDec.ai_agentic}`, 35);
+    } else {
+      addNet("ok", "Spur Monocle Clean", "Spur Monocle verified clean non-anonymized session", `ip=${mDec.ip}, cc=${mDec.cc}, complete=${mDec.complete}`, 0);
+    }
+  }
+
   if (sfs.ok && sfs.appears) {
     const pts = sfs.frequency >= 10 || sfs.confidence >= 60 ? 25 : 15;
     addNet("bad", "StopForumSpam Abuse History", `IP appears in StopForumSpam abuse ledger (frequency=${sfs.frequency}, confidence=${sfs.confidence}%)`, `lastseen=${sfs.lastseen || "n/a"}, torexit=${Boolean(sfs.torexit)}`, pts);
@@ -327,7 +343,7 @@ export function evaluateConsistency(server = {}, client = {}) {
   };
 
   const vector_scores = [
-    bucket("IP Reputation & ASN", /IPQS|ipapi\.is|ipquery|Hosting|Proxy Flag|Anycast|ASN/i),
+    bucket("IP Reputation & ASN", /IPQS|Spur|Monocle|StopForumSpam|ipapi\.is|ipquery|Hosting|Proxy Flag|Anycast|ASN/i),
     bucket("Geo & Header Sync", /Geo Split|Header Leak/i),
     bucket("Timezone & Locale", /Timezone|Language/i),
     bucket("3-Context Sync", /Iframe|Worker/i),
@@ -425,6 +441,43 @@ function renderFindings(findings, filter = "all") {
     .join("");
 }
 
+async function runMonocleCollection(siteToken, timeoutMs = 2600) {
+  if (!siteToken || typeof document === "undefined") return "";
+  const existingVal = () => document.querySelector('#monocleForm input[name="monocle"]')?.value || "";
+  if (existingVal()) return existingVal();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val || existingVal() || "");
+    };
+    window.monocleSettings = {
+      ...(window.monocleSettings || {}),
+      onAssessment: (bundle) => finish(typeof bundle === "string" ? bundle : ""),
+    };
+    if (!document.getElementById("_mcl")) {
+      const s = document.createElement("script");
+      s.id = "_mcl";
+      s.async = true;
+      s.src = `https://js.mcl.io/d/mcl.js?tk=${encodeURIComponent(siteToken)}`;
+      s.onerror = () => finish("");
+      document.head.appendChild(s);
+    }
+    const poll = setInterval(() => {
+      const v = existingVal();
+      if (v) {
+        clearInterval(poll);
+        finish(v);
+      }
+    }, 180);
+    setTimeout(() => {
+      clearInterval(poll);
+      finish(existingVal());
+    }, timeoutMs);
+  });
+}
+
 async function runAudit() {
   if (typeof document === "undefined") return;
   const t0 = performance.now();
@@ -469,7 +522,19 @@ async function runAudit() {
     return res;
   });
 
-  const [serverRes, client] = await Promise.all([serverPromise, clientPromise]);
+  let [serverRes, client] = await Promise.all([serverPromise, clientPromise]);
+  if (serverRes.monocle?.site_token) {
+    const bundle = await runMonocleCollection(serverRes.monocle.site_token);
+    if (bundle && serverRes.monocle.secret_configured) {
+      try {
+        serverRes = await fetch(`/api/inspect${qs}`, {
+          method: "POST",
+          headers: { ...reqHdrs, "Content-Type": "application/json" },
+          body: JSON.stringify({ monocle_assessment: bundle }),
+        }).then((r) => r.json());
+      } catch {}
+    }
+  }
   setFxStep("fx1", "done");
   setFxStep("fx2", "done");
   setFxStep("fx3", "done");
@@ -632,6 +697,7 @@ async function runAudit() {
     ["StopForumSpam Ledger", sfs.ok ? (sfs.appears ? `Abuse Reports=${sfs.frequency} (${sfs.confidence}% conf, last=${sfs.lastseen})` : "Clean (0 reports)") : "Unavailable"],
     ["IPQS Fraud / Velocity", ipqs.configured ? (ipqs.error ? `Error: ${ipqs.error}` : `${ipqs.fraud_score}/100 · vel=${ipqs.abuse_velocity || "n/a"} · shared=${Boolean(ipqs.shared_connection)} · vpn=${ipqs.vpn}`) : "Optional key not set"],
     ["Spur.us Context API", spur.configured ? (spur.error ? `Error: ${spur.error}` : `proxies=[${(spur.proxies || []).join(",") || "none"}] risks=[${(spur.risks || []).join(",") || "none"}]`) : "Optional token not set"],
+    ["Spur Monocle SDK", serverRes.monocle?.decrypted ? `vpn=${serverRes.monocle.decrypted.vpn}, proxied=${serverRes.monocle.decrypted.proxied}, anon=${serverRes.monocle.decrypted.anon}, dch=${serverRes.monocle.decrypted.dch}${serverRes.monocle.decrypted.service ? ` (${serverRes.monocle.decrypted.service})` : ""}` : serverRes.monocle?.site_token_configured ? "SDK Active (Monitor Mode — set SPUR_MONOCLE_SECRET_KEY to decrypt in-app)" : "Not configured (set SPUR_MONOCLE_SITE_TOKEN)"],
   ]);
   const netBad = evalRes.findings.some((f) => f.scope === "network" && f.severity === "bad");
   setBadge(document.getElementById("ipBadge"), netBad ? "bad" : evalRes.network_score >= 85 ? "ok" : "warn");
