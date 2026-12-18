@@ -229,9 +229,17 @@
     @keyframes radarSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
     .meter-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; width: 100%; }
-    .meter-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px; }
-    .meter-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 5px; gap: 6px; }
-    .bar-track { height: 8px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); overflow: hidden; }
+    .meter-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px 13px; }
+    .meter-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 6px; gap: 6px; }
+    .meter-big { font-size: 24px; font-weight: 900; line-height: 1.05; letter-spacing: -0.02em; display: inline-flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .grade-tag {
+      display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 8px;
+      font-size: 12px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase;
+    }
+    .grade-tag.ok { background: rgba(34, 197, 94, 0.18); color: #22c55e; border: 1px solid rgba(34, 197, 94, 0.45); }
+    .grade-tag.warn { background: rgba(234, 179, 8, 0.18); color: #eab308; border: 1px solid rgba(234, 179, 8, 0.48); }
+    .grade-tag.bad { background: rgba(239, 68, 68, 0.18); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.48); }
+    .bar-track { height: 9px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); overflow: hidden; }
     .bar-fill {
       height: 100%; width: 0%; border-radius: 999px;
       background: linear-gradient(90deg, #0ea5e9, #22c55e);
@@ -422,7 +430,7 @@
 
   <div class="banner">
     <div>
-      <strong>Honesty Notice:</strong> Inspects real network, ASN, StopForumSpam abuse history, WebRTC, header, font, GPU, Audio, Canvas, and 3-context signals plus optional <strong>IPQS</strong> (`abuse_velocity`, `shared_connection`) &amp; <strong>Spur.us</strong> if keys are added. External private ledgers (like ThreatMetrix <code>6s33lpne</code>) cannot be queried externally.
+      <strong>Honesty Notice:</strong> Inspects real network, ASN, StopForumSpam abuse history, WebRTC, header, font, GPU, Audio, Canvas, and 3-context signals plus optional <strong>IPQS</strong> (<code>abuse_velocity</code>, <code>shared_connection</code>) &amp; <strong>Spur.us</strong> if keys are added. External private ledgers (like ThreatMetrix <code>6s33lpne</code>) cannot be queried externally.
     </div>
     <button type="button" id="btnOpenGuideBanner" class="btn sec" style="padding:5px 11px;font-size:11.5px;">What Can I Check Here?</button>
   </div>
@@ -436,34 +444,40 @@
         </svg>
         <div id="scoreRing" class="score-ring">
           <div id="scoreNum" class="score-num">--</div>
-          <div class="score-lbl">Trust</div>
+          <div class="score-lbl" id="trustTierLabel">Trust</div>
         </div>
       </div>
       <div style="flex:1; min-width:240px;">
-        <div style="display:flex;align-items:center;gap:8px;">
-          <div style="font-size:17px; font-weight:800;" id="scoreVerdict">Running telemetry audit...</div>
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div style="font-size:18px; font-weight:800;" id="scoreVerdict">Running telemetry audit...</div>
+          <span id="trustGradeBadge" class="grade-tag warn">--</span>
           <button type="button" class="info-btn" data-help="Overall Trust Score" title="Info">i</button>
         </div>
         <div class="sub" id="scoreSummary" style="margin-top:4px;">Querying IP providers and executing cross-context browser checks...</div>
         <div class="meter-pair">
           <div class="meter-card has-info">
             <div class="meter-head">
-              <span style="display:inline-flex;align-items:center;gap:5px;">Network Purity <button type="button" class="info-btn" data-help="Network Purity">i</button></span>
-              <strong id="netScore">--</strong>
+              <span style="display:inline-flex;align-items:center;gap:5px;">IP / Network Score <button type="button" class="info-btn" data-help="Network Purity">i</button></span>
+              <span id="netGradeBadge" class="grade-tag warn">--</span>
             </div>
+            <div class="meter-big"><span id="netScore">--</span></div>
             <div class="bar-track"><div id="netBarFill" class="bar-fill"></div></div>
           </div>
           <div class="meter-card has-info">
             <div class="meter-head">
               <span style="display:inline-flex;align-items:center;gap:5px;">Device Integrity <button type="button" class="info-btn" data-help="Device Integrity">i</button></span>
-              <strong id="devScore">--</strong>
+              <span id="devGradeBadge" class="grade-tag warn">--</span>
             </div>
+            <div class="meter-big"><span id="devScore">--</span></div>
             <div class="bar-track"><div id="devBarFill" class="bar-fill"></div></div>
           </div>
         </div>
-        <div class="stat-chip has-info">
-          <span id="visitorIdPill">Device ID: --</span>
-          <button type="button" class="info-btn" data-help="Device ID" title="Info">i</button>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:9px;">
+          <div class="stat-chip has-info" style="margin-top:0;">
+            <span id="visitorIdPill">Device ID: --</span>
+            <button type="button" class="info-btn" data-help="Device ID" title="Info">i</button>
+          </div>
+          <span class="sub" style="margin-top:0;">70–100% Green (Better/Best) &middot; 50–69% Yellow (Good) &middot; &lt;50% Red (Bad)</span>
         </div>
       </div>
     </div>

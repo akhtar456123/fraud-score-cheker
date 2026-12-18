@@ -354,16 +354,20 @@ function esc(v) {
     .replace(/"/g, "&quot;");
 }
 
+function scoreTier(val) {
+  const v = Number(val) || 0;
+  if (v >= 85) return { label: "BEST", color: "#22c55e", cls: "ok", grad: "linear-gradient(90deg, #16a34a, #22c55e)" };
+  if (v >= 70) return { label: "BETTER", color: "#22c55e", cls: "ok", grad: "linear-gradient(90deg, #10b981, #22c55e)" };
+  if (v >= 50) return { label: "GOOD", color: "#eab308", cls: "warn", grad: "linear-gradient(90deg, #ca8a04, #eab308)" };
+  return { label: "BAD", color: "#ef4444", cls: "bad", grad: "linear-gradient(90deg, #dc2626, #ef4444)" };
+}
+
 function scoreColor(val) {
-  return val >= 80 ? "#22c55e" : val >= 55 ? "#f59e0b" : "#ef4444";
+  return scoreTier(val).color;
 }
 
 function scoreGradient(val) {
-  return val >= 80
-    ? "linear-gradient(90deg, #0ea5e9, #22c55e)"
-    : val >= 55
-      ? "linear-gradient(90deg, #f97316, #f59e0b)"
-      : "linear-gradient(90deg, #dc2626, #ef4444)";
+  return scoreTier(val).grad;
 }
 
 function animateNumber(el, target) {
@@ -467,6 +471,9 @@ async function runAudit() {
 
   const [serverRes, client] = await Promise.all([serverPromise, clientPromise]);
   setFxStep("fx1", "done");
+  setFxStep("fx2", "done");
+  setFxStep("fx3", "done");
+  setFxStep("fx4", "done");
 
   const elapsedMs = Math.round(performance.now() - t0);
   const evalRes = evaluateConsistency(serverRes, client);
@@ -499,33 +506,63 @@ async function runAudit() {
     liveBadge.innerHTML = `<span class="dot-pulse"></span>${badCnt > 0 ? "Risk Flagged" : "Telemetry Locked"}`;
   }
 
-  // Hero Radial SVG Gauge + Animated Score Bars
+  // Hero Radial SVG Gauge + Big Rated Score Meters
   const ring = document.getElementById("scoreRing");
   const num = document.getElementById("scoreNum");
   const arc = document.getElementById("scoreArc");
-  const col = scoreColor(evalRes.score);
+  const overallTier = scoreTier(evalRes.score);
+  const netTier = scoreTier(evalRes.network_score);
+  const devTier = scoreTier(evalRes.device_score);
+
   if (ring) ring.style.borderColor = "rgba(148,163,184,0.12)";
-  if (num) num.style.color = col;
+  if (num) num.style.color = overallTier.color;
   animateNumber(num, evalRes.score);
   if (arc) {
     const circ = 326.7;
-    arc.style.stroke = col;
+    arc.style.stroke = overallTier.color;
     arc.style.strokeDashoffset = String(circ - (circ * evalRes.score) / 100);
+  }
+  const trustLbl = document.getElementById("trustTierLabel");
+  if (trustLbl) {
+    trustLbl.textContent = overallTier.label;
+    trustLbl.style.color = overallTier.color;
+    trustLbl.style.fontWeight = "900";
+  }
+  const trustBadge = document.getElementById("trustGradeBadge");
+  if (trustBadge) {
+    trustBadge.className = `grade-tag ${overallTier.cls}`;
+    trustBadge.textContent = overallTier.label;
   }
 
   const netEl = document.getElementById("netScore");
   const devEl = document.getElementById("devScore");
+  const netBadge = document.getElementById("netGradeBadge");
+  const devBadge = document.getElementById("devGradeBadge");
   const netFill = document.getElementById("netBarFill");
   const devFill = document.getElementById("devBarFill");
-  if (netEl) netEl.textContent = `${evalRes.network_score}/100`;
-  if (devEl) devEl.textContent = `${evalRes.device_score}/100`;
+  if (netEl) {
+    netEl.textContent = `${evalRes.network_score}%`;
+    netEl.style.color = netTier.color;
+  }
+  if (devEl) {
+    devEl.textContent = `${evalRes.device_score}%`;
+    devEl.style.color = devTier.color;
+  }
+  if (netBadge) {
+    netBadge.className = `grade-tag ${netTier.cls}`;
+    netBadge.textContent = netTier.label;
+  }
+  if (devBadge) {
+    devBadge.className = `grade-tag ${devTier.cls}`;
+    devBadge.textContent = devTier.label;
+  }
   if (netFill) {
     netFill.style.width = `${evalRes.network_score}%`;
-    netFill.style.background = scoreGradient(evalRes.network_score);
+    netFill.style.background = netTier.grad;
   }
   if (devFill) {
     devFill.style.width = `${evalRes.device_score}%`;
-    devFill.style.background = scoreGradient(evalRes.device_score);
+    devFill.style.background = devTier.grad;
   }
 
   document.getElementById("visitorIdPill").textContent = `Device ID: ${client.visitor_hash} (${client.fingerprint_confidence} conf.)`;
@@ -556,20 +593,21 @@ async function runAudit() {
   document.getElementById("scoreSummary").textContent =
     `Exit IP: ${serverRes.client_ip} (${serverRes.network_risk?.ip_classification || "Unknown"}) · Timezone: ${client.timezone} · Contexts: Main + Iframe + WebWorker`;
 
-  // 8-Vector Telemetry Bar Chart (with hover i info buttons)
+  // 8-Vector Telemetry Bar Chart (with hover i info buttons & tier tags)
   document.getElementById("categoryChart").innerHTML = evalRes.vector_scores
-    .map(
-      (v) => `
+    .map((v) => {
+      const t = scoreTier(v.score);
+      return `
       <div class="chart-row has-info">
         <div class="chart-label">
           <span class="chart-name">${esc(v.name)} ${infoBtnHtml(v.name)}</span>
-          <span class="chart-pct" style="color:${scoreColor(v.score)}">${v.score}%</span>
+          <span class="chart-pct" style="color:${t.color};font-size:13px;">${v.score}% · ${t.label}</span>
         </div>
         <div class="bar-track">
-          <div class="bar-fill" style="width:${v.score}%;background:${scoreGradient(v.score)}"></div>
+          <div class="bar-fill" style="width:${v.score}%;background:${t.grad}"></div>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
 
   // Findings & Filter State
