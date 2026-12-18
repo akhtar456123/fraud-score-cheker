@@ -56,6 +56,8 @@ export function evaluateConsistency(server = {}, client = {}) {
 
   const geo = server.geo || {};
   const ipqs = server.ipqs || {};
+  const spur = server.spur || {};
+  const sfs = server.stopforumspam || {};
   const hdrs = server.http_headers || {};
   const providers = Array.isArray(server.providers) ? server.providers : [];
   const pIpquery = providers.find((p) => p.source === "ipquery.io" && p.ok);
@@ -66,20 +68,44 @@ export function evaluateConsistency(server = {}, client = {}) {
   // --- 1. NETWORK & IP REPUTATION ---
   if (ipqs.configured && !ipqs.error && typeof ipqs.fraud_score === "number") {
     if (ipqs.fraud_score >= 75) {
-      addNet("bad", "IPQS Reputation", `High IPQS fraud score (${ipqs.fraud_score}/100)`, `proxy=${ipqs.proxy}, vpn=${ipqs.vpn}, recent_abuse=${ipqs.recent_abuse}`, 35);
+      addNet("bad", "IPQS Reputation", `High IPQS fraud score (${ipqs.fraud_score}/100)`, `velocity=${ipqs.abuse_velocity || "n/a"}, shared=${Boolean(ipqs.shared_connection)}, proxy=${ipqs.proxy}, vpn=${ipqs.vpn}`, 35);
     } else if (ipqs.fraud_score >= 35) {
-      addNet("warn", "IPQS Reputation", `Moderate IPQS fraud score (${ipqs.fraud_score}/100)`, `proxy=${ipqs.proxy}, vpn=${ipqs.vpn}, abuse_velocity=${ipqs.abuse_velocity}`, 15);
+      addNet("warn", "IPQS Reputation", `Moderate IPQS fraud score (${ipqs.fraud_score}/100)`, `velocity=${ipqs.abuse_velocity || "n/a"}, shared=${Boolean(ipqs.shared_connection)}, proxy=${ipqs.proxy}`, 15);
     } else {
-      addNet("ok", "IPQS Reputation", `Clean IPQS fraud score (${ipqs.fraud_score}/100)`, `Connection type: ${ipqs.connection_type || "n/a"}`, 0);
+      addNet("ok", "IPQS Reputation", `Clean IPQS fraud score (${ipqs.fraud_score}/100)`, `type=${ipqs.connection_type || "n/a"}, velocity=${ipqs.abuse_velocity || "none"}, shared=${Boolean(ipqs.shared_connection)}`, 0);
     }
     if (ipqs.proxy || ipqs.vpn || ipqs.active_vpn || ipqs.tor) {
       addNet("bad", "IPQS Proxy/VPN", "IPQS flagged IP as Proxy / VPN / Tor exit", `proxy=${ipqs.proxy}, vpn=${ipqs.vpn}, active_vpn=${ipqs.active_vpn}, tor=${ipqs.tor}`, 25);
     }
-    if (ipqs.recent_abuse || ipqs.bot_status) {
-      addNet("bad", "IPQS Abuse History", "IPQS reported prior abuse or bot activity on this IP", `recent_abuse=${ipqs.recent_abuse}, bot_status=${ipqs.bot_status}`, 25);
+    if (ipqs.recent_abuse || ipqs.bot_status || ipqs.frequent_abuser || ipqs.high_risk_attacks) {
+      addNet("bad", "IPQS Abuse History", "IPQS reported prior abuse, frequent abuser, or bot activity", `recent=${ipqs.recent_abuse}, frequent=${ipqs.frequent_abuser}, high_risk=${ipqs.high_risk_attacks}, bot=${ipqs.bot_status}`, 25);
+    }
+    if (ipqs.abuse_velocity === "high") {
+      addNet("bad", "IPQS High Abuse Velocity", "IPQS detected high-velocity rotating abuse on this IP", `abuse_velocity=${ipqs.abuse_velocity}`, 20);
+    } else if (ipqs.abuse_velocity === "medium") {
+      addNet("warn", "IPQS Medium Abuse Velocity", "IPQS detected medium-velocity abuse activity", `abuse_velocity=${ipqs.abuse_velocity}`, 10);
+    }
+    if (ipqs.shared_connection) {
+      addNet("warn", "IPQS Shared Connection", "IPQS flagged shared_connection=true (common on shared proxies / CGNAT)", `dynamic=${Boolean(ipqs.dynamic_connection)}, shared=${ipqs.shared_connection}`, 10);
     }
   } else {
-    addNet("warn", "IPQS Key Optional", "No IPQS_API_KEY configured — using free multi-provider intelligence (ipquery.io + ipapi.is + ipwho.is + ipinfo.io + freeipapi.com)", ipqs.error || "Enter an IPQS key in the top bar or set IPQS_API_KEY in Vercel for live IPQS fraud scores", 0);
+    addNet("warn", "IPQS Key Optional", "No IPQS_API_KEY configured — using free multi-provider intelligence (ipquery.io, ipapi.is, ipwho.is, ipinfo.io, freeipapi.com, StopForumSpam)", ipqs.error || "Enter an IPQS key in the top bar or set IPQS_API_KEY in Vercel for live shared_connection & abuse_velocity checks", 0);
+  }
+
+  if (spur.configured && !spur.error) {
+    const tList = [...(spur.proxies || []), ...(spur.tunnels || [])];
+    if (tList.length > 0 || (spur.risks || []).length > 0) {
+      addNet("bad", "Spur.us Anonymization", `Spur.us detected proxy/VPN infrastructure: ${tList.join(", ") || spur.risks.join(", ")}`, `risks=${(spur.risks || []).join(",")}, client_count=${spur.client_count ?? "n/a"}`, 35);
+    } else {
+      addNet("ok", "Spur.us Clean", "Spur.us Context API found no known proxy/tunnel pools on this IP", `behaviors=${(spur.behaviors || []).join(",") || "none"}`, 0);
+    }
+  }
+
+  if (sfs.ok && sfs.appears) {
+    const pts = sfs.frequency >= 10 || sfs.confidence >= 60 ? 25 : 15;
+    addNet("bad", "StopForumSpam Abuse History", `IP appears in StopForumSpam abuse ledger (frequency=${sfs.frequency}, confidence=${sfs.confidence}%)`, `lastseen=${sfs.lastseen || "n/a"}, torexit=${Boolean(sfs.torexit)}`, pts);
+  } else if (sfs.ok) {
+    addNet("ok", "StopForumSpam Clean", "0 historical spam/abuse reports on StopForumSpam", "No prior shared abuse listing found", 0);
   }
 
   if (pIpquery) {
@@ -292,10 +318,29 @@ export function evaluateConsistency(server = {}, client = {}) {
   const deviceScore = Math.max(0, 100 - devDeductions);
   const overallScore = Math.max(0, 100 - netDeductions - devDeductions);
 
+  const bucket = (name, re) => {
+    const pen = findings
+      .filter((f) => re.test(f.category))
+      .reduce((sum, f) => sum + (f.penalty || 0), 0);
+    return { name, score: Math.max(0, 100 - pen) };
+  };
+
+  const vector_scores = [
+    bucket("IP Reputation & ASN", /IPQS|ipapi\.is|ipquery|Hosting|Proxy Flag|Anycast|ASN/i),
+    bucket("Geo & Header Sync", /Geo Split|Header Leak/i),
+    bucket("Timezone & Locale", /Timezone|Language/i),
+    bucket("3-Context Sync", /Iframe|Worker/i),
+    bucket("OS, Engine & Hooks", /UA vs Platform|ETSL|chrome|Navigator|CPU|Device Memory/i),
+    bucket("Signature Fonts", /Font/i),
+    bucket("GPU, Canvas & Audio", /GPU|Canvas/i),
+    bucket("Bot & WebRTC Isolation", /Automation|CDP|WebRTC|Headless|webdriver|Brave/i),
+  ];
+
   return {
     score: overallScore,
     network_score: networkScore,
     device_score: deviceScore,
+    vector_scores,
     findings,
   };
 }
@@ -306,6 +351,39 @@ function esc(v) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function scoreColor(val) {
+  return val >= 80 ? "#22c55e" : val >= 55 ? "#f59e0b" : "#ef4444";
+}
+
+function scoreGradient(val) {
+  return val >= 80
+    ? "linear-gradient(90deg, #0ea5e9, #22c55e)"
+    : val >= 55
+      ? "linear-gradient(90deg, #f97316, #f59e0b)"
+      : "linear-gradient(90deg, #dc2626, #ef4444)";
+}
+
+function animateNumber(el, target) {
+  if (!el) return;
+  const end = Number(target) || 0;
+  const startTime = performance.now();
+  const duration = 650;
+  const step = (now) => {
+    const t = Math.min(1, (now - startTime) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    el.textContent = Math.round(end * eased);
+    if (t < 1) requestAnimationFrame(step);
+    else el.textContent = String(end);
+  };
+  requestAnimationFrame(step);
+}
+
+function setFxStep(id, state) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.className = `fx-step ${state}`;
 }
 
 function renderKV(el, pairs) {
@@ -320,43 +398,149 @@ function setBadge(el, status, labels) {
   el.textContent = labels?.[status] || (status === "ok" ? "Clean" : status === "warn" ? "Warning" : "Risk / Mismatch");
 }
 
+function renderFindings(findings, filter = "all") {
+  const list = filter === "all" ? findings : findings.filter((f) => f.severity === filter);
+  const el = document.getElementById("findingsList");
+  if (!list.length) {
+    el.innerHTML = `<div class="sub">No findings match the '${esc(filter)}' filter.</div>`;
+    return;
+  }
+  el.innerHTML = list
+    .map(
+      (f) =>
+        `<div class="finding ${f.severity}"><strong>[${f.severity.toUpperCase()} · ${f.scope.toUpperCase()}] ${esc(f.category)}:</strong> ${esc(f.message)}${f.detail ? `<div class="sub">${esc(f.detail)}</div>` : ""}</div>`
+    )
+    .join("");
+}
+
 async function runAudit() {
   if (typeof document === "undefined") return;
+  const t0 = performance.now();
   const key = document.getElementById("ipqsKey").value.trim();
+  const spurTok = document.getElementById("spurToken")?.value.trim() || "";
   const targetIp = document.getElementById("targetIp").value.trim();
-  const reqHdrs = key ? { "x-ipqs-key": key } : {};
+  const reqHdrs = {};
+  if (key) reqHdrs["x-ipqs-key"] = key;
+  if (spurTok) reqHdrs["x-spur-token"] = spurTok;
   const qs = targetIp ? `?ip=${encodeURIComponent(targetIp)}` : "";
 
+  // Start FX scan state
+  const scanFxBar = document.getElementById("scanFxBar");
+  const radarBox = document.getElementById("radarBox");
+  const liveBadge = document.getElementById("liveBadge");
+  scanFxBar?.classList.add("scanning");
+  radarBox?.classList.remove("locked");
+  if (liveBadge) {
+    liveBadge.className = "status-chip";
+    liveBadge.innerHTML = `<span class="dot-pulse"></span>Scanning`;
+  }
+  setFxStep("fx1", "active");
+  setFxStep("fx2", "");
+  setFxStep("fx3", "");
+  setFxStep("fx4", "");
+  document.getElementById("scanDuration").textContent = "Querying telemetry feeds...";
   document.getElementById("scoreVerdict").textContent = "Running multi-source IP & browser audit...";
-  const [serverRes, client] = await Promise.all([
-    fetch(`/api/inspect${qs}`, { headers: reqHdrs }).then((r) => r.json()),
-    collectAllClientSignals(),
-  ]);
+  document.getElementById("radarStatus").textContent = "Sweeping IP intelligence, WebRTC & cross-context DOM hooks...";
 
+  const serverPromise = fetch(`/api/inspect${qs}`, { headers: reqHdrs })
+    .then((r) => r.json())
+    .then((res) => {
+      setFxStep("fx1", "done");
+      setFxStep("fx2", "active");
+      return res;
+    });
+
+  const clientPromise = collectAllClientSignals().then((res) => {
+    setFxStep("fx2", "done");
+    setFxStep("fx3", "done");
+    setFxStep("fx4", "done");
+    return res;
+  });
+
+  const [serverRes, client] = await Promise.all([serverPromise, clientPromise]);
+  setFxStep("fx1", "done");
+
+  const elapsedMs = Math.round(performance.now() - t0);
   const evalRes = evaluateConsistency(serverRes, client);
+  const sanitizedClient = {
+    ...client,
+    canvas: client.canvas
+      ? { ...client.canvas, preview_data_url: client.canvas.preview_data_url ? "[rendered_preview]" : "" }
+      : client.canvas,
+  };
   const fullReport = {
     overall_score: evalRes.score,
     network_score: evalRes.network_score,
     device_score: evalRes.device_score,
+    vector_scores: evalRes.vector_scores,
     findings: evalRes.findings,
     server: serverRes,
-    client,
+    client: sanitizedClient,
   };
   window.__LAST_REPORT__ = fullReport;
 
-  // Score cards
-  const ring = document.getElementById("scoreRing");
-  const num = document.getElementById("scoreNum");
-  const col = evalRes.score >= 80 ? "#22c55e" : evalRes.score >= 55 ? "#f59e0b" : "#ef4444";
-  ring.style.borderColor = col;
-  num.style.color = col;
-  num.textContent = evalRes.score;
-  document.getElementById("netScore").textContent = `${evalRes.network_score}/100`;
-  document.getElementById("devScore").textContent = `${evalRes.device_score}/100`;
-  document.getElementById("visitorIdPill").textContent = `Device ID: ${client.visitor_hash} (${client.fingerprint_confidence} conf.)`;
+  // Finish FX scan state
+  scanFxBar?.classList.remove("scanning");
+  radarBox?.classList.add("locked");
+  document.getElementById("scanDuration").textContent = `Completed in ${elapsedMs} ms`;
 
   const badCnt = evalRes.findings.filter((f) => f.severity === "bad").length;
   const warnCnt = evalRes.findings.filter((f) => f.severity === "warn").length;
+  if (liveBadge) {
+    liveBadge.className = `status-chip ${badCnt > 0 ? "risk" : "done"}`;
+    liveBadge.innerHTML = `<span class="dot-pulse"></span>${badCnt > 0 ? "Risk Flagged" : "Telemetry Locked"}`;
+  }
+
+  // Hero Radial SVG Gauge + Animated Score Bars
+  const ring = document.getElementById("scoreRing");
+  const num = document.getElementById("scoreNum");
+  const arc = document.getElementById("scoreArc");
+  const col = scoreColor(evalRes.score);
+  if (ring) ring.style.borderColor = "rgba(148,163,184,0.12)";
+  if (num) num.style.color = col;
+  animateNumber(num, evalRes.score);
+  if (arc) {
+    const circ = 326.7;
+    arc.style.stroke = col;
+    arc.style.strokeDashoffset = String(circ - (circ * evalRes.score) / 100);
+  }
+
+  const netEl = document.getElementById("netScore");
+  const devEl = document.getElementById("devScore");
+  const netFill = document.getElementById("netBarFill");
+  const devFill = document.getElementById("devBarFill");
+  if (netEl) netEl.textContent = `${evalRes.network_score}/100`;
+  if (devEl) devEl.textContent = `${evalRes.device_score}/100`;
+  if (netFill) {
+    netFill.style.width = `${evalRes.network_score}%`;
+    netFill.style.background = scoreGradient(evalRes.network_score);
+  }
+  if (devFill) {
+    devFill.style.width = `${evalRes.device_score}%`;
+    devFill.style.background = scoreGradient(evalRes.device_score);
+  }
+
+  document.getElementById("visitorIdPill").textContent = `Device ID: ${client.visitor_hash} (${client.fingerprint_confidence} conf.)`;
+
+  // Update radar blips color by network / context / hardware health
+  const blips = document.getElementById("radarBlips");
+  if (blips) {
+    const ctxBad = evalRes.findings.some((f) => f.severity === "bad" && /Iframe|Worker/.test(f.category));
+    const hwBadBlip = evalRes.findings.some((f) => f.severity === "bad" && /GPU|Automation|CDP|Canvas|WebRTC/.test(f.category));
+    const netCol = scoreColor(evalRes.network_score);
+    const ctxCol = ctxBad ? "#ef4444" : "#22c55e";
+    const hwCol = hwBadBlip ? "#ef4444" : "#22c55e";
+    blips.innerHTML = `
+      <circle cx="78" cy="30" r="4" fill="${netCol}" />
+      <circle cx="32" cy="70" r="4" fill="${ctxCol}" />
+      <circle cx="80" cy="78" r="4" fill="${hwCol}" />
+    `;
+  }
+  document.getElementById("radarStatus").textContent =
+    badCnt === 0
+      ? `All 3 JS contexts aligned · ${serverRes.network_risk?.ip_classification || "Clean"}`
+      : `${badCnt} anomaly vector(s) flagged — inspect red bars below.`;
+
   document.getElementById("scoreVerdict").textContent =
     badCnt === 0 && warnCnt === 0
       ? "All Checked IP & Device Signals Consistent"
@@ -364,20 +548,34 @@ async function runAudit() {
   document.getElementById("scoreSummary").textContent =
     `Exit IP: ${serverRes.client_ip} (${serverRes.network_risk?.ip_classification || "Unknown"}) · Timezone: ${client.timezone} · Contexts: Main + Iframe + WebWorker`;
 
-  const fCount = document.getElementById("findingCount");
-  fCount.textContent = `${badCnt} critical · ${warnCnt} warnings`;
-  fCount.className = `pill ${badCnt > 0 ? "bad" : warnCnt > 0 ? "warn" : "ok"}`;
-
-  document.getElementById("findingsList").innerHTML = evalRes.findings
+  // 8-Vector Telemetry Bar Chart
+  document.getElementById("categoryChart").innerHTML = evalRes.vector_scores
     .map(
-      (f) =>
-        `<div class="finding ${f.severity}"><strong>[${f.severity.toUpperCase()} · ${f.scope.toUpperCase()}] ${esc(f.category)}:</strong> ${esc(f.message)}${f.detail ? `<div class="sub">${esc(f.detail)}</div>` : ""}</div>`
+      (v) => `
+      <div class="chart-row">
+        <div class="chart-label">
+          <span class="chart-name">${esc(v.name)}</span>
+          <span class="chart-pct" style="color:${scoreColor(v.score)}">${v.score}%</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:${v.score}%;background:${scoreGradient(v.score)}"></div>
+        </div>
+      </div>`
     )
     .join("");
 
-  // Multi-source IP matrix
+  // Findings & Filter State
+  const fCount = document.getElementById("findingCount");
+  fCount.textContent = `${badCnt} critical · ${warnCnt} warnings`;
+  fCount.className = `pill ${badCnt > 0 ? "bad" : warnCnt > 0 ? "warn" : "ok"}`;
+  const activeFilter = document.querySelector("#findingFilters .fbtn.active")?.dataset.filter || "all";
+  renderFindings(evalRes.findings, activeFilter);
+
+  // Multi-source IP Summary & Visual Matrix
   const geo = serverRes.geo || {};
   const ipqs = serverRes.ipqs || {};
+  const spur = serverRes.spur || {};
+  const sfs = serverRes.stopforumspam || {};
   renderKV(document.getElementById("ipGrid"), [
     ["Inspected IP", `${serverRes.client_ip}${serverRes.manual_ip_target ? " (manual target)" : ""}`],
     ["IP Classification", serverRes.network_risk?.ip_classification || "Unknown"],
@@ -385,24 +583,43 @@ async function runAudit() {
     ["ASN / ISP", `${geo.asn || ""} ${geo.isp || ""}`.trim() || "Unknown"],
     ["rDNS Hostname", geo.hostname || "n/a"],
     ["Datacenter / VPN / Proxy", `DC=${Boolean(geo.is_datacenter)}, VPN=${Boolean(geo.is_vpn)}, Proxy=${Boolean(geo.is_proxy)}, Tor=${Boolean(geo.is_tor)}, Mobile=${Boolean(geo.is_mobile)}`],
-    ["IPQS Fraud Score", ipqs.configured ? (ipqs.error ? `Error: ${ipqs.error}` : `${ipqs.fraud_score}/100 (proxy=${ipqs.proxy}, vpn=${ipqs.vpn}, abuse=${ipqs.recent_abuse})`) : "Optional key not set"],
+    ["StopForumSpam Ledger", sfs.ok ? (sfs.appears ? `Abuse Reports=${sfs.frequency} (${sfs.confidence}% conf, last=${sfs.lastseen})` : "Clean (0 reports)") : "Unavailable"],
+    ["IPQS Fraud / Velocity", ipqs.configured ? (ipqs.error ? `Error: ${ipqs.error}` : `${ipqs.fraud_score}/100 · vel=${ipqs.abuse_velocity || "n/a"} · shared=${Boolean(ipqs.shared_connection)} · vpn=${ipqs.vpn}`) : "Optional key not set"],
+    ["Spur.us Context API", spur.configured ? (spur.error ? `Error: ${spur.error}` : `proxies=[${(spur.proxies || []).join(",") || "none"}] risks=[${(spur.risks || []).join(",") || "none"}]`) : "Optional token not set"],
   ]);
   const netBad = evalRes.findings.some((f) => f.scope === "network" && f.severity === "bad");
   setBadge(document.getElementById("ipBadge"), netBad ? "bad" : evalRes.network_score >= 85 ? "ok" : "warn");
 
-  const provRows = (serverRes.providers || []).map((p) => {
-    if (!p.ok) return [p.source, `Error: ${p.error || "failed"}`];
-    const tags = [
-      p.is_datacenter ? "DC" : "",
-      p.is_vpn ? "VPN" : "",
-      p.is_proxy ? "Proxy" : "",
-      p.is_tor ? "Tor" : "",
-      p.is_abuser ? "Abuser" : "",
-      p.company_type || "",
-    ].filter(Boolean).join(", ");
-    return [p.source, `${p.country_code || "?"} · ${p.asn || ""} ${p.isp || ""}${tags ? ` [${tags}]` : ""}`.trim()];
-  });
-  renderKV(document.getElementById("providerGrid"), provRows);
+  document.getElementById("providerGrid").innerHTML = (serverRes.providers || [])
+    .map((p) => {
+      if (!p.ok) {
+        return `<div class="prov-item"><div class="prov-left"><div class="prov-name"><span class="prov-dot warn"></span>${esc(p.source)}</div><div class="prov-meta">${esc(p.error || "failed")}</div></div><span class="pill warn">ERR</span></div>`;
+      }
+      const riskTags = [
+        p.is_datacenter ? `<span class="pill bad">DC</span>` : "",
+        p.is_vpn ? `<span class="pill bad">VPN</span>` : "",
+        p.is_proxy ? `<span class="pill bad">PROXY</span>` : "",
+        p.is_tor ? `<span class="pill bad">TOR</span>` : "",
+        p.is_abuser ? `<span class="pill bad">ABUSE</span>` : "",
+        p.anycast ? `<span class="pill warn">ANYCAST</span>` : "",
+        p.is_mobile ? `<span class="pill info">MOBILE</span>` : "",
+        !p.is_datacenter && !p.is_vpn && !p.is_proxy && !p.is_tor && p.company_type === "isp"
+          ? `<span class="pill ok">ISP</span>`
+          : "",
+      ].filter(Boolean);
+      const hasRisk = Boolean(p.is_datacenter || p.is_vpn || p.is_proxy || p.is_tor || p.is_abuser);
+      const dotCls = hasRisk ? "bad" : p.anycast ? "warn" : "";
+      if (riskTags.length === 0) riskTags.push(`<span class="pill ok">OK</span>`);
+      return `
+        <div class="prov-item">
+          <div class="prov-left">
+            <div class="prov-name"><span class="prov-dot ${dotCls}"></span>${esc(p.source)} <span class="pill info">${esc(p.country_code || "?")}</span></div>
+            <div class="prov-meta">${esc(`${p.asn || ""} ${p.isp || p.org || ""}`.trim() || "n/a")}</div>
+          </div>
+          <div class="prov-tags">${riskTags.join("")}</div>
+        </div>`;
+    })
+    .join("");
 
   // Timezone & Locale
   renderKV(document.getElementById("tzGrid"), [
@@ -416,20 +633,29 @@ async function runAudit() {
   const tzBad = evalRes.findings.some((f) => f.severity === "bad" && /Timezone|Language/.test(f.category));
   setBadge(document.getElementById("tzBadge"), tzBad ? "bad" : "ok");
 
-  // OS, Engine & Fonts
+  // OS, Engine & Fonts + Visual Font Bars
   renderKV(document.getElementById("osGrid"), [
     ["navigator.platform", client.platform],
     ["Client Hints Platform", client.ua_data?.platform || serverRes.http_headers?.sec_ch_ua_platform || "n/a"],
     ["eval.toString().length", `${client.automation.etsl} (33=V8, 37=Gecko/WebKit)`],
     ["User-Agent", client.user_agent],
-    ["Windows Fonts Hit", `${client.fonts.group_counts.windows}/${SIGNATURE_FONTS.windows.length}`],
-    ["macOS Fonts Hit", `${client.fonts.group_counts.macos}/${SIGNATURE_FONTS.macos.length}`],
-    ["Linux / Android Fonts", `Linux ${client.fonts.group_counts.linux}/${SIGNATURE_FONTS.linux.length} · Android ${client.fonts.group_counts.android}/${SIGNATURE_FONTS.android.length}`],
   ]);
+  document.getElementById("fontBars").innerHTML = Object.entries(SIGNATURE_FONTS)
+    .map(([osName, fonts]) => {
+      const cnt = client.fonts.group_counts[osName] || 0;
+      const pct = Math.round((cnt / fonts.length) * 100);
+      return `
+        <div class="fbar-row">
+          <span style="text-transform:capitalize;color:var(--muted)">${esc(osName)}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:linear-gradient(90deg,#6366f1,#38bdf8)"></div></div>
+          <span style="text-align:right;font-family:monospace">${cnt}/${fonts.length}</span>
+        </div>`;
+    })
+    .join("");
   const osBad = evalRes.findings.some((f) => f.severity === "bad" && /UA|Font|Engine/.test(f.category));
   setBadge(document.getElementById("osBadge"), osBad ? "bad" : "ok");
 
-  // Hardware, Canvas, Audio, Bots
+  // Hardware, Canvas, Audio, Bots + Visual Previews
   renderKV(document.getElementById("hwGrid"), [
     ["WebGL Vendor / Renderer", `${client.webgl.vendor || "n/a"} | ${client.webgl.renderer || "n/a"}`],
     ["WebGPU Adapter", client.webgl.webgpu?.supported ? `${client.webgl.webgpu.vendor} (${client.webgl.webgpu.architecture})` : "n/a"],
@@ -438,28 +664,53 @@ async function runAudit() {
     ["WebRTC IPs", (client.webrtc.ips || []).join(", ") || "None / Masked"],
     ["CDP / Playwright / Webdriver", `webdriver=${client.automation.webdriver} | CDP=${client.automation.cdp_runtime_enable} | PW=${client.automation.playwright}`],
     ["Navigator Tampering", `own=[${client.automation.navigator_tampering.own_overrides.join(",")}] proto=[${client.automation.navigator_tampering.proto_value_leaks.join(",")}]`],
+    ["Speech Voices / Net", `${client.speech_voices_count ?? "?"} voices · ${client.connection_info || "n/a"}`],
   ]);
+
+  const wave = Array.isArray(client.audio?.waveform) && client.audio.waveform.length
+    ? client.audio.waveform
+    : [10, 12, 10, 14, 10, 12, 10, 10];
+  document.getElementById("hwVisuals").innerHTML = `
+    <div class="vis-box">
+      <div class="vis-title">Live Canvas Render (${esc(client.canvas.hash_1)})</div>
+      ${client.canvas.preview_data_url ? `<img class="canvas-thumb" src="${client.canvas.preview_data_url}" alt="Canvas render preview" />` : `<div class="sub">Unavailable</div>`}
+    </div>
+    <div class="vis-box">
+      <div class="vis-title">Audio DSP Spectrum (${esc(client.audio?.hash || "n/a")})</div>
+      <div class="audio-bars">
+        ${wave.map((h, i) => `<div class="abar" style="height:${h}%;animation-delay:${(i * 0.06).toFixed(2)}s"></div>`).join("")}
+      </div>
+    </div>
+  `;
+
   const hwBad = evalRes.findings.some((f) => f.severity === "bad" && /GPU|Automation|CDP|Canvas|WebRTC|Tampering|Headless/.test(f.category));
   setBadge(document.getElementById("hwBadge"), hwBad ? "bad" : "ok");
 
-  // 3-Context Comparison Table
+  // 3-Context Comparison Table with visual MATCH/LEAK status
   const ic = client.contexts?.iframe || {};
   const wc = client.contexts?.worker || {};
-  document.getElementById("ctxBody").innerHTML = `
-    <tr><td>Platform</td><td>${esc(client.platform)}</td><td>${esc(ic.platform)}</td><td>${esc(wc.platform)}</td></tr>
-    <tr><td>Webdriver</td><td>${esc(client.automation.webdriver)}</td><td>${esc(ic.webdriver)}</td><td>${esc(wc.webdriver)}</td></tr>
-    <tr><td>CPU Cores</td><td>${esc(client.hardware_concurrency)}</td><td>${esc(ic.hardware_concurrency)}</td><td>${esc(wc.hardware_concurrency)}</td></tr>
-    <tr><td>Device Memory</td><td>${esc(client.device_memory_gb)}</td><td>${esc(ic.device_memory)}</td><td>${esc(wc.device_memory)}</td></tr>
-    <tr><td>WebGL Renderer</td><td>${esc(client.webgl.renderer || "n/a")}</td><td>n/a</td><td>${esc(wc.webgl_renderer || "n/a")}</td></tr>
-  `;
+  const ctxRow = (label, a, b, c) => {
+    const vals = [a, b, c].filter((x) => x !== undefined && x !== null && x !== "n/a").map(String);
+    const mismatch = vals.length > 1 && new Set(vals).size > 1;
+    const badge = mismatch ? `<span class="pill bad">LEAK</span>` : `<span class="pill ok">MATCH</span>`;
+    return `<tr><td>${label}</td><td>${esc(a)}</td><td>${esc(b)}</td><td>${esc(c)}</td><td>${badge}</td></tr>`;
+  };
+  document.getElementById("ctxBody").innerHTML = [
+    ctxRow("Platform", client.platform, ic.platform, wc.platform),
+    ctxRow("Webdriver", client.automation.webdriver, ic.webdriver, wc.webdriver),
+    ctxRow("CPU Cores", client.hardware_concurrency, ic.hardware_concurrency, wc.hardware_concurrency),
+    ctxRow("Device Memory", client.device_memory_gb, ic.device_memory, wc.device_memory),
+    ctxRow("WebGL Renderer", client.webgl.renderer || "n/a", "n/a", wc.webgl_renderer || "n/a"),
+  ].join("");
 
   const ipEnc = encodeURIComponent(serverRes.client_ip || "");
   document.getElementById("extLinks").innerHTML =
     serverRes.client_ip && serverRes.client_ip !== "Unknown"
-      ? `<a class="btn-link sec" href="https://www.ipqualityscore.com/free-ip-lookup-proxy-vpn-test/lookup/${ipEnc}" target="_blank" rel="noopener">IPQS Lookup</a>
-         <a class="btn-link sec" href="https://spur.us/context/${ipEnc}" target="_blank" rel="noopener">Spur.us Context</a>
-         <a class="btn-link sec" href="https://scamalytics.com/ip/${ipEnc}" target="_blank" rel="noopener">Scamalytics</a>
-         <a class="btn-link sec" href="https://www.abuseipdb.com/check/${ipEnc}" target="_blank" rel="noopener">AbuseIPDB</a>`
+      ? `<a class="btn-link sec" href="https://www.ipqualityscore.com/free-ip-lookup-proxy-vpn-test/lookup/${ipEnc}" target="_blank" rel="noopener">IPQS</a>
+         <a class="btn-link sec" href="https://spur.us/context/${ipEnc}" target="_blank" rel="noopener">Spur.us</a>
+         <a class="btn-link sec" href="https://browserleaks.com/ip" target="_blank" rel="noopener">BrowserLeaks</a>
+         <a class="btn-link sec" href="https://ipleak.net/" target="_blank" rel="noopener">IPLeak.net</a>
+         <a class="btn-link sec" href="https://scamalytics.com/ip/${ipEnc}" target="_blank" rel="noopener">Scamalytics</a>`
       : "";
 
   document.getElementById("rawJson").textContent = JSON.stringify(fullReport, null, 2);
@@ -470,6 +721,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     document.getElementById("btnRun")?.addEventListener("click", runAudit);
     document.getElementById("targetIp")?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") runAudit();
+    });
+    document.querySelectorAll("#findingFilters .fbtn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#findingFilters .fbtn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        if (window.__LAST_REPORT__) {
+          renderFindings(window.__LAST_REPORT__.findings || [], btn.dataset.filter || "all");
+        }
+      });
     });
     document.getElementById("btnCopy")?.addEventListener("click", () => {
       if (window.__LAST_REPORT__) navigator.clipboard?.writeText(JSON.stringify(window.__LAST_REPORT__, null, 2));

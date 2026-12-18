@@ -22,13 +22,15 @@ test("summarizeNetworkRisk detects datacenter/VPN/proxy/country split across fee
     hostingHits: ["digitalocean"],
     residentialHits: [],
     headerLeaks: ["via"],
+    sfs: { ok: true, appears: true, frequency: 15, confidence: 80 },
+    spur: { configured: true, proxies: ["MYSTERIUM_PROXY"], risks: ["TUNNEL"] },
   });
-  assert.ok(res.ip_purity_score < 40);
+  assert.ok(res.ip_purity_score < 20);
   assert.equal(res.country_disagreement, true);
   assert.match(res.ip_classification, /High Risk/);
 });
 
-test("evaluateConsistency catches IP, TZ, UA/Platform, Engine ETSL, Worker/Iframe leaks, Fonts, GPU, Canvas, Bot, and WebRTC issues", () => {
+test("evaluateConsistency catches IP, TZ, UA/Platform, Engine ETSL, Worker/Iframe leaks, Fonts, GPU, Canvas, Bot, WebRTC, IPQS velocity, SFS, and Spur issues", () => {
   const server = {
     client_ip: "198.51.100.10",
     geo: { timezone: "America/New_York", asn: "AS16509", isp: "Amazon AWS", org: "AWS" },
@@ -37,7 +39,9 @@ test("evaluateConsistency catches IP, TZ, UA/Platform, Engine ETSL, Worker/Ifram
     ],
     hosting_keyword_hits: ["amazon", "aws"],
     header_leaks: ["via"],
-    ipqs: { configured: false },
+    stopforumspam: { ok: true, appears: true, frequency: 25, confidence: 90, lastseen: "2026-12-10" },
+    spur: { configured: true, proxies: ["BRIGHTDATA"], tunnels: ["VPN"] },
+    ipqs: { configured: true, fraud_score: 85, proxy: true, vpn: true, recent_abuse: true, abuse_velocity: "high", shared_connection: true },
     http_headers: { accept_language: "en-US", sec_ch_ua_platform: '"Windows"' },
   };
   const client = {
@@ -71,7 +75,12 @@ test("evaluateConsistency catches IP, TZ, UA/Platform, Engine ETSL, Worker/Ifram
   };
   const res = evaluateConsistency(server, client);
   assert.equal(res.score, 0);
+  assert.equal(res.vector_scores.length, 8);
   const cats = res.findings.map((f) => f.category);
+  assert.ok(cats.includes("IPQS High Abuse Velocity"));
+  assert.ok(cats.includes("IPQS Shared Connection"));
+  assert.ok(cats.includes("Spur.us Anonymization"));
+  assert.ok(cats.includes("StopForumSpam Abuse History"));
   assert.ok(cats.includes("ipapi.is Risk Flags"));
   assert.ok(cats.includes("Proxy HTTP Header Leak"));
   assert.ok(cats.includes("Timezone / Geo Mismatch"));

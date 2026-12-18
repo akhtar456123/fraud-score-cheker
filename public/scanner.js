@@ -174,12 +174,13 @@ export async function collectCanvasSignals() {
     pixel_tampered: pixelTampered,
     hash_1: hash1,
     hash_2: hash2,
+    preview_data_url: a || "",
   };
 }
 
 export async function collectAudioSignal(timeoutMs = 1200) {
   const Ctx = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
-  if (!Ctx) return { supported: false, hash: null };
+  if (!Ctx) return { supported: false, hash: null, waveform: [] };
   try {
     const ctx = new Ctx(1, 5000, 44100);
     const osc = ctx.createOscillator();
@@ -198,13 +199,27 @@ export async function collectAudioSignal(timeoutMs = 1200) {
       ctx.startRendering(),
       new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
     ]);
-    if (!rendered) return { supported: true, hash: null, timed_out: true };
+    if (!rendered) return { supported: true, hash: null, waveform: [], timed_out: true };
     const data = rendered.getChannelData(0);
     let sum = 0;
     for (let i = 4500; i < 5000; i++) sum += Math.abs(data[i]);
-    return { supported: true, hash: sum.toFixed(6) };
+    const buckets = 24;
+    const sliceLen = Math.floor(500 / buckets);
+    const rawPeaks = [];
+    for (let b = 0; b < buckets; b++) {
+      let peak = 0;
+      const start = 4500 + b * sliceLen;
+      for (let j = start; j < start + sliceLen && j < 5000; j++) {
+        const v = Math.abs(data[j]);
+        if (v > peak) peak = v;
+      }
+      rawPeaks.push(peak);
+    }
+    const maxPeak = Math.max(...rawPeaks, 1e-6);
+    const waveform = rawPeaks.map((v) => Math.max(8, Math.round((v / maxPeak) * 100)));
+    return { supported: true, hash: sum.toFixed(6), waveform };
   } catch (err) {
-    return { supported: false, error: String(err), hash: null };
+    return { supported: false, error: String(err), hash: null, waveform: [] };
   }
 }
 
@@ -452,6 +467,14 @@ export async function collectAllClientSignals() {
 
   const visitorHash = await sha256Hex(stableParts.join("|"), 24);
 
+  let speechVoices = 0;
+  try {
+    speechVoices = typeof speechSynthesis !== "undefined" ? (speechSynthesis.getVoices() || []).length : 0;
+  } catch {}
+
+  const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  const connectionInfo = conn ? `${conn.effectiveType || "?"} (${conn.rtt ?? "?"}ms rtt, ${conn.downlink ?? "?"}Mbps)` : "n/a";
+
   return {
     user_agent: navigator.userAgent,
     platform: navigator.platform,
@@ -463,6 +486,8 @@ export async function collectAllClientSignals() {
     hardware_concurrency: navigator.hardwareConcurrency ?? null,
     device_memory_gb: navigator.deviceMemory ?? null,
     max_touch_points: navigator.maxTouchPoints ?? 0,
+    speech_voices_count: speechVoices,
+    connection_info: connectionInfo,
     screen: `${screen.width}x${screen.height} (avail ${screen.availWidth}x${screen.availHeight}, dpr=${window.devicePixelRatio})`,
     screen_raw: {
       width: screen.width,

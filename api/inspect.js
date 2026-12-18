@@ -86,7 +86,7 @@ export function detectResidentialSignals(isp, org, asnText) {
   return RES_KEYWORDS.filter((kw) => hay.includes(kw));
 }
 
-export function summarizeNetworkRisk({ providers, geo, vercelGeo, ipqs, hostingHits, residentialHits, headerLeaks }) {
+export function summarizeNetworkRisk({ providers, geo, vercelGeo, ipqs, spur, sfs, hostingHits, residentialHits, headerLeaks }) {
   let score = 100;
   const flags = [];
   const deduct = (pts, flag) => {
@@ -102,7 +102,7 @@ export function summarizeNetworkRisk({ providers, geo, vercelGeo, ipqs, hostingH
   const anyDc = Boolean(ipquery?.is_datacenter || ipapis?.is_datacenter);
   const anyVpn = Boolean(ipquery?.is_vpn || ipapis?.is_vpn);
   const anyProxy = Boolean(ipquery?.is_proxy || ipapis?.is_proxy || freeip?.is_proxy);
-  const anyTor = Boolean(ipquery?.is_tor || ipapis?.is_tor);
+  const anyTor = Boolean(ipquery?.is_tor || ipapis?.is_tor || sfs?.torexit);
 
   if (anyDc) deduct(30, "Datacenter IP flagged (ipquery.io / ipapi.is)");
   if (anyVpn) deduct(25, "VPN exit flagged (ipquery.io / ipapi.is)");
@@ -115,11 +115,28 @@ export function summarizeNetworkRisk({ providers, geo, vercelGeo, ipqs, hostingH
   }
   if (ipinfo?.anycast) deduct(15, "ipinfo.io: Anycast infrastructure IP");
 
+  if (sfs?.ok && sfs.appears) {
+    const pts = sfs.frequency >= 10 || sfs.confidence >= 60 ? 25 : 15;
+    deduct(pts, `StopForumSpam abuse reports (freq=${sfs.frequency}, conf=${sfs.confidence}%)`);
+  }
+
   if (ipqs?.configured && !ipqs?.error && typeof ipqs.fraud_score === "number") {
     if (ipqs.fraud_score >= 75) deduct(30, `IPQS High Fraud Score (${ipqs.fraud_score}/100)`);
     else if (ipqs.fraud_score >= 35) deduct(15, `IPQS Moderate Fraud Score (${ipqs.fraud_score}/100)`);
     if (ipqs.proxy || ipqs.vpn || ipqs.active_vpn || ipqs.tor) deduct(25, "IPQS Flagged Proxy/VPN/Tor");
-    if (ipqs.recent_abuse || ipqs.bot_status) deduct(20, "IPQS Recent Abuse / Bot");
+    if (ipqs.recent_abuse || ipqs.bot_status || ipqs.frequent_abuser || ipqs.high_risk_attacks) deduct(20, "IPQS Recent/Frequent Abuse or Bot");
+    if (ipqs.abuse_velocity === "high") deduct(20, "IPQS High Abuse Velocity");
+    else if (ipqs.abuse_velocity === "medium") deduct(10, "IPQS Medium Abuse Velocity");
+    if (ipqs.shared_connection) deduct(10, "IPQS Shared IP / Proxy Pool");
+  }
+
+  if (spur?.configured && !spur?.error) {
+    if ((spur.proxies || []).length > 0 || (spur.tunnels || []).length > 0) {
+      deduct(35, `Spur.us Proxy/VPN Tunnel (${[...(spur.proxies || []), ...(spur.tunnels || [])].slice(0, 3).join(", ")})`);
+    }
+    if ((spur.risks || []).length > 0) {
+      deduct(20, `Spur.us Risk Signals (${spur.risks.join(", ")})`);
+    }
   }
 
   if (hostingHits.length > 0 && !(ipapis && ipapis.company_type === "isp" && !anyDc)) {
@@ -348,11 +365,11 @@ export async function inspectRequest(req) {
     ipquery_risk_score: pIpquery?.risk_score ?? null,
   };
 
-  // Optional IPQualityScore check
+  // Optional IPQualityScore check (with strictness + abuse_velocity + shared_connection)
   const ipqsKey = String(headers["x-ipqs-key"] || process.env.IPQS_API_KEY || "").trim();
   let ipqs = { configured: Boolean(ipqsKey) };
   if (ipqsKey && effectiveIp !== "Unknown") {
-    const ipqsUrl = `https://www.ipqualityscore.com/api/json/ip/${encodeURIComponent(ipqsKey)}/${encodeURIComponent(effectiveIp)}?strictness=1&allow_public_access_points=true&fast=true&lighter_penalties=false`;
+    const ipqsUrl = `https://www.ipqualityscore.com/api/json/ip/${encodeURIComponent(ipqsKey)}/${encodeURIComponent(effectiveIp)}?strictness=1&allow_public_access_points=true&fast=false&lighter_penalties=false`;
     const ri = await fetchJsonSafe(ipqsUrl, 6000);
     if (ri.ok && ri.data?.success) {
       const d = ri.data;
@@ -366,6 +383,10 @@ export async function inspectRequest(req) {
         active_vpn: Boolean(d.active_vpn),
         active_tor: Boolean(d.active_tor),
         recent_abuse: Boolean(d.recent_abuse),
+        frequent_abuser: Boolean(d.frequent_abuser),
+        high_risk_attacks: Boolean(d.high_risk_attacks),
+        shared_connection: Boolean(d.shared_connection),
+        dynamic_connection: Boolean(d.dynamic_connection),
         bot_status: Boolean(d.bot_status),
         is_crawler: Boolean(d.is_crawler),
         mobile: Boolean(d.mobile),
@@ -379,6 +400,66 @@ export async function inspectRequest(req) {
       };
     } else {
       ipqs = { configured: true, error: ri.data?.message || ri.error || `HTTP ${ri.status || "?"}` };
+    }
+  }
+
+  // Free StopForumSpam IP abuse/velocity/Tor lookup
+  let sfs = { ok: false };
+  if (effectiveIp && effectiveIp !== "Unknown") {
+    const rs = await fetchJsonSafe(`https://api.stopforumspam.org/api?ip=${encodeURIComponent(effectiveIp)}&json`, 5000);
+    if (rs.ok && rs.data?.success === 1 && rs.data?.ip) {
+      const d = rs.data.ip;
+      sfs = {
+        ok: true,
+        source: "stopforumspam.org",
+        appears: Boolean(d.appears),
+        frequency: Number(d.frequency || 0),
+        confidence: Number(d.confidence || 0),
+        lastseen: d.lastseen || "",
+        torexit: Boolean(d.torexit),
+      };
+      providers.push({
+        source: "stopforumspam.org",
+        ok: true,
+        country_code: String(d.country || "").toUpperCase(),
+        asn: d.asn ? `AS${d.asn}` : "",
+        isp: d.appears ? `Abuse Reports: ${d.frequency} (${d.confidence}%)` : "Clean (0 spam/abuse reports)",
+        is_tor: Boolean(d.torexit),
+        is_abuser: Boolean(d.appears),
+      });
+    } else {
+      sfs = { ok: false, error: rs.error || `HTTP ${rs.status || "?"}` };
+    }
+  }
+
+  // Optional Spur.us Context API check when SPUR_API_TOKEN or x-spur-token is provided
+  const spurToken = String(headers["x-spur-token"] || process.env.SPUR_API_TOKEN || "").trim();
+  let spur = { configured: Boolean(spurToken) };
+  if (spurToken && effectiveIp && effectiveIp !== "Unknown") {
+    try {
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), 5500);
+      const rSp = await fetch(`https://api.spur.us/v2/context/${encodeURIComponent(effectiveIp)}`, {
+        signal: ac.signal,
+        headers: { Token: spurToken, Accept: "application/json" },
+      }).finally(() => clearTimeout(t));
+      if (rSp.ok) {
+        const d = await rSp.json();
+        spur = {
+          configured: true,
+          source: "spur.us",
+          risks: Array.isArray(d.risks) ? d.risks : [],
+          proxies: Array.isArray(d.client?.proxies) ? d.client.proxies : [],
+          behaviors: Array.isArray(d.client?.behaviors) ? d.client.behaviors : [],
+          tunnels: Array.isArray(d.tunnels) ? d.tunnels.map((x) => x.operator || x.type).filter(Boolean) : [],
+          client_count: d.client?.count ?? null,
+          concentration: d.client?.concentration?.city || "",
+        };
+      } else {
+        spur = { configured: true, error: `HTTP ${rSp.status}` };
+      }
+    } catch (err) {
+      spur = { configured: true, error: String(err?.message || err) };
     }
   }
 
@@ -399,6 +480,8 @@ export async function inspectRequest(req) {
     geo,
     vercelGeo,
     ipqs,
+    spur,
+    sfs,
     hostingHits,
     residentialHits,
     headerLeaks,
@@ -414,6 +497,8 @@ export async function inspectRequest(req) {
     hosting_keyword_hits: hostingHits,
     residential_keyword_hits: residentialHits,
     header_leaks: headerLeaks,
+    stopforumspam: sfs,
+    spur,
     ipqs,
     http_headers: {
       user_agent: headers["user-agent"] || "",
