@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { detectHostingSignals, detectResidentialSignals, summarizeNetworkRisk } from "../api/inspect.js";
 import { evaluateConsistency } from "../public/app.js";
+import { getHelpTopic, APP_OVERVIEW } from "../public/help_guide.js";
 import { createServer } from "../local_server.mjs";
 
 test("detectHostingSignals & detectResidentialSignals classify providers accurately", () => {
@@ -92,21 +93,26 @@ test("evaluateConsistency catches IP, TZ, UA/Platform, Engine ETSL, Worker/Ifram
   assert.ok(cats.includes("CDP / DevTools Debugger Active"));
   assert.ok(cats.includes("Navigator Prototype Tampering"));
   assert.ok(cats.includes("WebRTC Public IP Leak"));
+  assert.ok(APP_OVERVIEW.what_we_check.length >= 6);
+  assert.ok(getHelpTopic("IPQS Fraud / Velocity").improve.length > 10);
 });
 
-test("local_server serves index.html, scanner.js, and /api/inspect JSON cleanly", async () => {
+test("local_server serves index.html, scanner.js, help_guide.js, and /api/inspect JSON cleanly", async () => {
   const srv = createServer();
   await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
   const { port } = srv.address();
   try {
-    const [rHtml, rJs] = await Promise.all([
+    const [rHtml, rJs, rHelp] = await Promise.all([
       fetch(`http://127.0.0.1:${port}/`),
       fetch(`http://127.0.0.1:${port}/scanner.js`),
+      fetch(`http://127.0.0.1:${port}/help_guide.js`),
     ]);
     assert.equal(rHtml.status, 200);
     assert.equal(rJs.status, 200);
+    assert.equal(rHelp.status, 200);
     assert.ok((await rHtml.text()).includes("Device, Browser &amp; IP Consistency Inspector"));
     assert.ok((await rJs.text()).includes("collectAllClientSignals"));
+    assert.ok((await rHelp.text()).includes("HELP_CATALOG"));
 
     const rApi = await fetch(`http://127.0.0.1:${port}/api/inspect?ip=8.8.8.8`, {
       headers: { "x-vercel-ip-country": "US", "x-vercel-ip-timezone": "America/New_York" },

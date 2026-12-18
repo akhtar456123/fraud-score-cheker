@@ -2,6 +2,7 @@
  * Deterministic consistency, anti-spoofing, and multi-source IP risk analyzer + UI renderer.
  */
 import { SIGNATURE_FONTS, collectAllClientSignals } from "./scanner.js";
+import { APP_OVERVIEW, getHelpTopic } from "./help_guide.js";
 
 function getClaimedOS(ua = "", platform = "", chPlatform = "") {
   const s = `${ua} ${platform} ${chPlatform}`.toLowerCase();
@@ -386,9 +387,16 @@ function setFxStep(id, state) {
   el.className = `fx-step ${state}`;
 }
 
+function infoBtnHtml(topicKey) {
+  return `<button type="button" class="info-btn" data-help="${esc(topicKey)}" title="More info & how to improve">i</button>`;
+}
+
 function renderKV(el, pairs) {
   el.innerHTML = pairs
-    .map(([k, v]) => `<div class="kv"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`)
+    .map(
+      ([k, v]) =>
+        `<div class="kv has-info"><span class="k-wrap"><span>${esc(k)}</span>${infoBtnHtml(k)}</span><span class="v">${esc(v)}</span></div>`
+    )
     .join("");
 }
 
@@ -548,13 +556,13 @@ async function runAudit() {
   document.getElementById("scoreSummary").textContent =
     `Exit IP: ${serverRes.client_ip} (${serverRes.network_risk?.ip_classification || "Unknown"}) · Timezone: ${client.timezone} · Contexts: Main + Iframe + WebWorker`;
 
-  // 8-Vector Telemetry Bar Chart
+  // 8-Vector Telemetry Bar Chart (with hover i info buttons)
   document.getElementById("categoryChart").innerHTML = evalRes.vector_scores
     .map(
       (v) => `
-      <div class="chart-row">
+      <div class="chart-row has-info">
         <div class="chart-label">
-          <span class="chart-name">${esc(v.name)}</span>
+          <span class="chart-name">${esc(v.name)} ${infoBtnHtml(v.name)}</span>
           <span class="chart-pct" style="color:${scoreColor(v.score)}">${v.score}%</span>
         </div>
         <div class="bar-track">
@@ -593,7 +601,7 @@ async function runAudit() {
   document.getElementById("providerGrid").innerHTML = (serverRes.providers || [])
     .map((p) => {
       if (!p.ok) {
-        return `<div class="prov-item"><div class="prov-left"><div class="prov-name"><span class="prov-dot warn"></span>${esc(p.source)}</div><div class="prov-meta">${esc(p.error || "failed")}</div></div><span class="pill warn">ERR</span></div>`;
+        return `<div class="prov-item has-info"><div class="prov-left"><div class="prov-name"><span class="prov-dot warn"></span>${esc(p.source)} ${infoBtnHtml(p.source)}</div><div class="prov-meta">${esc(p.error || "failed")}</div></div><span class="pill warn">ERR</span></div>`;
       }
       const riskTags = [
         p.is_datacenter ? `<span class="pill bad">DC</span>` : "",
@@ -611,9 +619,9 @@ async function runAudit() {
       const dotCls = hasRisk ? "bad" : p.anycast ? "warn" : "";
       if (riskTags.length === 0) riskTags.push(`<span class="pill ok">OK</span>`);
       return `
-        <div class="prov-item">
+        <div class="prov-item has-info">
           <div class="prov-left">
-            <div class="prov-name"><span class="prov-dot ${dotCls}"></span>${esc(p.source)} <span class="pill info">${esc(p.country_code || "?")}</span></div>
+            <div class="prov-name"><span class="prov-dot ${dotCls}"></span>${esc(p.source)} <span class="pill info">${esc(p.country_code || "?")}</span> ${infoBtnHtml(p.source)}</div>
             <div class="prov-meta">${esc(`${p.asn || ""} ${p.isp || p.org || ""}`.trim() || "n/a")}</div>
           </div>
           <div class="prov-tags">${riskTags.join("")}</div>
@@ -686,14 +694,14 @@ async function runAudit() {
   const hwBad = evalRes.findings.some((f) => f.severity === "bad" && /GPU|Automation|CDP|Canvas|WebRTC|Tampering|Headless/.test(f.category));
   setBadge(document.getElementById("hwBadge"), hwBad ? "bad" : "ok");
 
-  // 3-Context Comparison Table with visual MATCH/LEAK status
+  // 3-Context Comparison Table with visual MATCH/LEAK status & (i) buttons
   const ic = client.contexts?.iframe || {};
   const wc = client.contexts?.worker || {};
   const ctxRow = (label, a, b, c) => {
     const vals = [a, b, c].filter((x) => x !== undefined && x !== null && x !== "n/a").map(String);
     const mismatch = vals.length > 1 && new Set(vals).size > 1;
     const badge = mismatch ? `<span class="pill bad">LEAK</span>` : `<span class="pill ok">MATCH</span>`;
-    return `<tr><td>${label}</td><td>${esc(a)}</td><td>${esc(b)}</td><td>${esc(c)}</td><td>${badge}</td></tr>`;
+    return `<tr class="has-info"><td><span class="k-wrap"><span>${esc(label)}</span>${infoBtnHtml(`ctx:${label}`)}</span></td><td>${esc(a)}</td><td>${esc(b)}</td><td>${esc(c)}</td><td>${badge}</td></tr>`;
   };
   document.getElementById("ctxBody").innerHTML = [
     ctxRow("Platform", client.platform, ic.platform, wc.platform),
@@ -716,12 +724,78 @@ async function runAudit() {
   document.getElementById("rawJson").textContent = JSON.stringify(fullReport, null, 2);
 }
 
+function openInfoModal(topicKey) {
+  const info = getHelpTopic(topicKey);
+  document.getElementById("infoTitle").textContent = info.title;
+  document.getElementById("infoWhat").textContent = info.what;
+  document.getElementById("infoMeaning").textContent = info.meaning;
+  document.getElementById("infoImprove").textContent = info.improve;
+  document.getElementById("infoModal").classList.add("open");
+}
+
+function openGuideModal() {
+  document.getElementById("guideWhatList").innerHTML = APP_OVERVIEW.what_we_check
+    .map((item) => `<div class="guide-item"><strong>${esc(item.badge)}</strong>${esc(item.desc)}</div>`)
+    .join("");
+  document.getElementById("guideStepsList").innerHTML = APP_OVERVIEW.how_to_use
+    .map((step, idx) => `<div class="guide-item"><strong>Step ${idx + 1}</strong>${esc(step)}</div>`)
+    .join("");
+  document.getElementById("guideLimits").textContent = APP_OVERVIEW.honest_limits;
+  document.getElementById("guideModal").classList.add("open");
+}
+
+function applyTheme(theme) {
+  const resolved = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", resolved);
+  const btn = document.getElementById("btnTheme");
+  if (btn) btn.textContent = resolved === "light" ? "Dark Theme" : "Light Theme";
+  try { localStorage.setItem("inspector_theme", resolved); } catch {}
+}
+
 if (typeof window !== "undefined" && typeof document !== "undefined") {
   window.addEventListener("DOMContentLoaded", () => {
+    try {
+      const savedTheme = localStorage.getItem("inspector_theme");
+      if (savedTheme) applyTheme(savedTheme);
+    } catch {}
+
+    document.getElementById("btnTheme")?.addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      applyTheme(cur === "dark" ? "light" : "dark");
+    });
+
     document.getElementById("btnRun")?.addEventListener("click", runAudit);
     document.getElementById("targetIp")?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") runAudit();
     });
+    document.getElementById("btnGuide")?.addEventListener("click", openGuideModal);
+    document.getElementById("btnOpenGuideBanner")?.addEventListener("click", openGuideModal);
+    document.getElementById("closeInfoModal")?.addEventListener("click", () => {
+      document.getElementById("infoModal").classList.remove("open");
+    });
+    document.getElementById("closeGuideModal")?.addEventListener("click", () => {
+      document.getElementById("guideModal").classList.remove("open");
+    });
+    ["infoModal", "guideModal"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("click", (e) => {
+        if (e.target.id === id) document.getElementById(id).classList.remove("open");
+      });
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        document.getElementById("infoModal")?.classList.remove("open");
+        document.getElementById("guideModal")?.classList.remove("open");
+      }
+    });
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest?.(".info-btn[data-help]");
+      if (btn) {
+        e.preventDefault();
+        e.stopPropagation();
+        openInfoModal(btn.dataset.help);
+      }
+    });
+
     document.querySelectorAll("#findingFilters .fbtn").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("#findingFilters .fbtn").forEach((b) => b.classList.remove("active"));
